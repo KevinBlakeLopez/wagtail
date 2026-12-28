@@ -4574,6 +4574,61 @@ class TestCommenting(WagtailTestUtils, TestCase):
         self.assertEqual(log_entry.data["comment"]["contentpath"], comment.contentpath)
         self.assertEqual(log_entry.data["comment"]["text"], comment.text)
 
+    def test_new_comment_with_mail_connection_error(self):
+        post_data = {
+            "title": "I've been edited!",
+            "content": "Some content",
+            "slug": "hello-world",
+            "comments-TOTAL_FORMS": "1",
+            "comments-INITIAL_FORMS": "0",
+            "comments-MIN_NUM_FORMS": "0",
+            "comments-MAX_NUM_FORMS": "",
+            "comments-0-DELETE": "",
+            "comments-0-resolved": "",
+            "comments-0-id": "",
+            "comments-0-contentpath": "title",
+            "comments-0-text": "A test comment",
+            "comments-0-position": "",
+            "comments-0-replies-TOTAL_FORMS": "0",
+            "comments-0-replies-INITIAL_FORMS": "0",
+            "comments-0-replies-MIN_NUM_FORMS": "0",
+            "comments-0-replies-MAX_NUM_FORMS": "0",
+        }
+
+        for exception in (ConnectionRefusedError, TimeoutError):
+            with self.subTest(exception=exception.__name__):
+                Comment.objects.filter(page=self.child_page).delete()
+
+                with (
+                    mock.patch(
+                        "django.core.mail.backends.base.BaseEmailBackend.open",
+                        side_effect=exception,
+                    ),
+                    self.assertLogs("wagtail.admin", level="ERROR") as logs,
+                ):
+                    response = self.client.post(
+                        reverse("wagtailadmin_pages:edit", args=[self.child_page.id]),
+                        post_data,
+                    )
+
+                # The failure to notify subscribers should not affect the response
+                self.assertRedirects(
+                    response,
+                    reverse("wagtailadmin_pages:edit", args=[self.child_page.id]),
+                )
+
+                # Check the comment was added
+                comment = self.child_page.wagtail_admin_comments.get()
+                self.assertEqual(comment.text, "A test comment")
+
+                # No emails could be sent, and the failure should be logged
+                self.assertEqual(len(mail.outbox), 0)
+                self.assertEqual(len(logs.records), 1)
+                self.assertEqual(
+                    logs.records[0].getMessage(),
+                    "Mail connection error, notification sending skipped",
+                )
+
     def test_new_comment_json(self):
         post_data = {
             "title": "I've been edited!",
